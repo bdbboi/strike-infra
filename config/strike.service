@@ -1,0 +1,12 @@
+[Unit]
+Description=Strike reservation API
+After=network.target
+
+[Service]
+User=ubuntu
+EnvironmentFile=/etc/strike/app.env
+ExecStart=/usr/bin/python3 /home/ubuntu/app.py
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
