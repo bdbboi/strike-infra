@@ -1,0 +1,9 @@
+# 이 파일을 terraform.tfvars 로 복사한 뒤 값을 채워서 사용합니다.
+# 실제 값이 들어간 terraform.tfvars 는 절대 커밋하지 않습니다 (.gitignore 처리됨).
+
+api_url           = "https://dku.kloud.zone/client/api"
+api_key           = "YOUR_API_KEY"
+secret_key        = "YOUR_SECRET_KEY"
+name_prefix       = "YOUR_STUDENT_ID"
+shared_network_id = "YOUR_SHARED_NETWORK_ID"
+ssh_public_key    = "ssh-ed25519 AAAA...your-public-key... user@host"
