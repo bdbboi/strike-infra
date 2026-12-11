@@ -32,8 +32,7 @@ variable "web_count" {
   default     = 2
 }
 
-variable "vm_password" {
-  description = "ubuntu 계정 비밀번호 (실습용)"
+variable "ssh_public_key" {
+  description = "관리용 SSH 공개키"
   type        = string
-  default     = "ubuntu"
 }

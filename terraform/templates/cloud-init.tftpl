@@ -1,8 +1,12 @@
 #cloud-config
-password: ${vm_password}
-chpasswd:
-  expire: false
-ssh_pwauth: true
+ssh_pwauth: false
+users:
+  - name: ubuntu
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${ssh_public_key}
 package_update: true
 packages:
 %{ for p in packages ~}

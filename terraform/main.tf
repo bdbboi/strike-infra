@@ -19,8 +19,8 @@ resource "cloudstack_instance" "vm" {
   expunge          = true
 
   user_data = templatefile("${path.module}/templates/cloud-init.tftpl", {
-    role        = each.value.role
-    packages    = each.value.packages
-    vm_password = var.vm_password
+    role           = each.value.role
+    packages       = each.value.packages
+    ssh_public_key = var.ssh_public_key
   })
 }
