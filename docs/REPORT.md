@@ -123,7 +123,7 @@ lb와 data가 SPOF로 남은 건 알고 있었다. 4주차 실습에서 keepaliv
 | 좌석 저장소 | Redis | MySQL/PostgreSQL | 좌석 차감이 단순 카운터라서 DECR 한 번이면 된다. RDB를 쓰면 행 잠금과 트랜잭션 설계가 필요해서 이틀 안에 하기엔 부담이 컸다. 영속성은 RDB 스냅샷으로 보완했다. |
 | 로드밸런서 | Nginx (VM) | HAProxy, CloudStack LB 규칙 | 실습에서 계속 쓴 도구라 익숙했고, LB와 캐시를 한 프로세스에서 같이 처리할 수 있다. |
 | 캐시 위치 | Nginx proxy_cache | 앱 내부 캐시, Redis 캐시 | 요청이 앱까지 가지 않고 lb에서 끝나므로 효과가 가장 크다. |
-| 실행 방식 | systemd 서비스 | Docker, Kubernetes | 4대 규모에서는 systemd가 단순하다. K8s는 이론 위주로 다뤘고 클러스터를 따로 만들 여유가 없었다(12.3절). |
+| 실행 방식 | systemd 서비스 | Docker, Kubernetes | 4대 규모에서는 systemd가 단순하다. K8s는 이론 위주로 다뤘고 클러스터를 따로 만들 여유가 없었다(이론으로만 다룸). |
 | 네트워크 | Shared Network | Isolated Network + 포트포워딩 | Isolated가 더 안전하지만 시간 부족으로 Shared를 쓰고, 대신 호스트 ufw로 포트를 막았다. |
 | VM 수 | 4대 | 6대 이상(lb·data 이중화) | 할당량과 시간 안에서 시나리오(S1, S4)를 끝까지 검증하는 쪽을 택했다. |
 
@@ -139,9 +139,9 @@ lb와 data가 SPOF로 남은 건 알고 있었다. 4주차 실습에서 keepaliv
 
 ## 4.2 배포 흐름
 
-![배포 워크플로우](img/deploy.png){width=100%}
+![배포 워크플로우](img/deploy.png){width=90%}
 
-CI 파이프라인(GitHub Actions)은 만들지 못했고, 위 단계를 로컬 VS Code 터미널에서 순서대로 실행했다.
+위 단계 중 gitleaks 시크릿 검사와 `terraform validate`는 GitHub Actions(.github/workflows/ci.yml)로 자동화했다. main에 push할 때마다 두 검사가 자동으로 돌고, 마지막 실행은 12초 만에 성공했다(evidence/14_github_actions_ci.png). 나머지 단계(plan, apply, 배포)는 로컬 VS Code 터미널에서 순서대로 직접 실행했다.
 
 ## 4.3 시나리오 대응 흐름
 
@@ -153,23 +153,11 @@ CI 파이프라인(GitHub Actions)은 만들지 못했고, 위 단계를 로컬 
 | 선언 | (개인 과제라 생략, 실제라면 온콜 호출) | 유출 사고로 선언, 키 담당자 호출 |
 | 완화 | Nginx가 실패 서버 제외 + 다른 서버로 재시도 (자동) | 키 폐기·재발급, 코드에서 제거 |
 | 복구 | web1 서비스 재시작 → 자동 재분산 | 환경변수로 주입, 재스캔 |
-| 재발 방지 | 설정값 조정, 모니터링·알림 추가 계획 | pre-commit 훅, CI 스캔 계획 |
+| 재발 방지 | 설정값 조정, 모니터링·알림 추가 계획 | pre-commit 훅, GitHub Actions gitleaks 검사 |
 
 # 5. Terraform 구성과 재현성
 
-## 5.1 파일 구성
-
-| 파일 | 내용 |
-|---|---|
-| provider.tf | cloudstack/cloudstack ~> 0.5.0, Terraform 1.0 이상 |
-| variables.tf | api_url, api_key·secret_key(sensitive), name_prefix, shared_network_id, web_count, ssh_public_key |
-| data.tf | Zone DKU, Ubuntu_24.04 템플릿, Small/Medium 오퍼링을 이름으로 조회 |
-| main.tf | locals.vms 맵 + for_each로 VM 4대 생성, 역할별 패키지 지정 |
-| templates/cloud-init.tftpl | 비밀번호 로그인 끄기, SSH 공개키 등록, 패키지 설치, /etc/dku-lab-role 기록 |
-| outputs.tf | 역할별 IP 맵 출력 |
-| terraform.tfvars.example | 가짜 값이 든 예시 파일. 실제 terraform.tfvars는 .gitignore로 제외 |
-
-## 5.2 VM 생성 코드 (main.tf)
+## 5.1 VM 생성 코드 (main.tf)
 
 VM을 리소스 4개로 따로 쓰지 않고 `locals`의 맵과 `for_each`로 만들었다. 역할을 하나 추가하려면 맵에 한 줄만 넣으면 된다. 템플릿이나 오퍼링 ID를 하드코딩하지 않고 data source에서 이름으로 찾아오기 때문에, 다른 계정에서도 tfvars만 바꾸면 그대로 돌아간다.
 
@@ -204,7 +192,7 @@ resource "cloudstack_instance" "vm" {
 - `expunge = true`를 넣어서 destroy 할 때 VM이 휴지통 상태로 남지 않고 바로 지워지게 했다. 이게 없으면 다시 apply 할 때 이름 충돌이 날 수 있다.
 - `user_data`에 역할별로 다른 cloud-init을 넣는다. 같은 템플릿에서 packages만 다르게 들어간다.
 
-## 5.3 초기 설정 (cloud-init)
+## 5.2 초기 설정 (cloud-init)
 
 ```yaml
 #cloud-config
@@ -228,11 +216,11 @@ write_files:
 
 처음에는 Terraform 변수로 VM 비밀번호를 넣는 방식이었는데, 변수의 default 값이 저장소에 올라갈 수 있다는 걸 깨닫고 방식을 바꿨다. 지금은 `ssh_pwauth: false`와 `lock_passwd: true`로 비밀번호 로그인을 완전히 막고 SSH 공개키만 등록한다. `/etc/dku-lab-role` 파일은 VM에 들어갔을 때 이 VM이 무슨 역할인지 바로 확인하려고 넣었다.
 
-## 5.4 변수와 시크릿 처리
+## 5.3 변수와 시크릿 처리
 
 api_key, secret_key는 `sensitive = true`로 지정해 plan/apply 출력에 값이 안 찍히게 했고, 실제 값은 .gitignore로 제외한 terraform.tfvars에만 넣었다. .gitignore에는 `.terraform/`, `*.tfstate`, `*.tfvars`(단, `!*.tfvars.example`), `.env`, 키 파일을 넣었다. tfstate에도 리소스 속성이 평문으로 들어가기 때문에 tfvars만큼 조심해야 한다.
 
-## 5.5 재현성 검증
+## 5.4 재현성 검증
 
 | 작업 | 결과 | 소요 시간 |
 |---|---|---|
@@ -243,19 +231,19 @@ api_key, secret_key는 `sensitive = true`로 지정해 plan/apply 출력에 값�
 | deploy.ps1 실행 | Redis·앱·Nginx 설정 완료 | 55.6초 |
 | web2만 `-replace`로 교체 | 키 로그인 성공, role=web, passwordauthentication no | - |
 
-destroy 후 다시 만들어도 같은 구성이 나오는 것은 확인했다. 전체 재구축 시간은 apply + cloud-init + deploy를 합쳐 약 6~7분으로 RTO 목표 30분 안에 들어온다. 다만 재생성하면 IP가 바뀌는 문제가 있었다(5.7절).
+destroy 후 다시 만들어도 같은 구성이 나오는 것은 확인했다. 전체 재구축 시간은 apply + cloud-init + deploy를 합쳐 약 6~7분으로 RTO 목표 30분 안에 들어온다. 다만 재생성하면 IP가 바뀌는 문제가 있었다(5.6절).
 
-## 5.6 정적 분석
+## 5.5 정적 분석
 
 | 도구 | 대상 | 결과 |
 |---|---|---|
-| terraform validate | terraform/ | Success |
-| gitleaks | strike-infra 저장소 전체 이력 | no leaks found |
+| terraform validate | terraform/ (로컬 및 GitHub Actions) | Success |
+| gitleaks | strike-infra 저장소 전체 이력 (로컬 및 GitHub Actions) | no leaks found, Actions 실행 성공 |
 | Trivy config | terraform/ | 오설정 0건 |
 
 Trivy는 0건이 나왔지만 그대로 믿기는 어렵다. 체크 번들 다운로드가 실패해서 내장 규칙으로만 돌았고, CloudStack용 규칙이 거의 없다. "문제가 없다"기보다는 "검사할 수 있는 범위가 좁았다"에 가깝다. 실제로 web의 5000번 포트가 열려 있는 문제(11장)는 Trivy로 잡히지 않았다.
 
-## 5.7 진행 중 겪은 문제
+## 5.6 진행 중 겪은 문제
 
 | 문제 | 원인 | 해결 |
 |---|---|---|
@@ -321,7 +309,7 @@ location / {
 
 앱은 systemd 서비스로 돌렸다. `EnvironmentFile`로 /etc/strike/app.env(권한 600)의 비밀번호를 환경변수로 넘기고, `Restart=always`로 프로세스가 죽으면 자동으로 다시 띄운다.
 
-배포는 PC에서 실행하는 deploy.ps1 하나로 했다. Redis 비밀번호를 Read-Host로 입력받은 뒤 data(Redis 설정·ufw) → web1, web2(앱·서비스·app.env) → lb(Nginx 설정·reload) 순서로 ssh/scp 설정을 하고, 마지막에 /health로 확인한다. 전체 설정이 55.6초 만에 끝났지만, 스크립트 맨 위에 IP가 하드코딩돼 있는 한계가 있다(5.7절).
+배포는 PC에서 실행하는 deploy.ps1 하나로 했다. Redis 비밀번호를 Read-Host로 입력받은 뒤 data(Redis 설정·ufw) → web1, web2(앱·서비스·app.env) → lb(Nginx 설정·reload) 순서로 ssh/scp 설정을 하고, 마지막에 /health로 확인한다. 전체 설정이 55.6초 만에 끝났지만, 스크립트 맨 위에 IP가 하드코딩돼 있는 한계가 있다(5.6절).
 
 # 7. 성능 측정
 
@@ -352,7 +340,7 @@ location / {
 
 ## 7.4 중복 예매 검증
 
-![동시 예매 300건 결과](img/reserve_result.png){width=80%}
+![동시 예매 300건 결과](img/reserve_result.png){width=60%}
 
 /reserve는 200석인 경기에 300건을 동시 30개로 보내서 일부러 매진 상황을 만들었다. 결과는 성공 200건, 매진(409) 100건이었고 테스트 후 잔여 좌석은 정확히 0이었다. 즉 동시 요청이 몰려도 팔린 좌석 수가 정확히 200이었고 중복 판매는 0건이었다.
 
@@ -376,18 +364,7 @@ ab가 결과에 "Failed requests: 200"이라고 표시했는데, 이건 실패�
 
 ## 7.6 용량 계획
 
-측정값을 2.4절의 피크 부하에 대입해서, 지금 구성으로 버틸 수 있는지 계산해 봤다.
-
-| 항목 | 계산 | 결과 |
-|---|---|---|
-| 피크 쓰기 부하 | 2,000 × 10% | 200 RPS |
-| 예매 처리 여유 | 1,874 ÷ 200 | 약 9.4배 |
-| /games 캐시 미스 | 10초에 1번 | 0.1 RPS |
-| /seats 캐시 미스 | 10경기 × (1 ÷ 3초) | 약 3.3 RPS |
-| web까지 가는 요청 | 200 + 0.1 + 3.3 | 약 204 RPS |
-| web 1대가 죽었을 때 | 남은 1대가 약 204 RPS 처리 | /health 기준 1대당 약 1,190 RPS 처리 가능 |
-
-캐시 덕분에 피크 2,000 RPS 중 web까지 가는 건 약 204 RPS뿐이라서, web 1대가 죽어도 남은 1대로 버틸 수 있다는 계산이 나온다. 다만 /health는 Redis를 안 쓰는 가벼운 요청이라 1대당 1,190 RPS는 좋게 잡은 값이다. 또 Flask 내장 서버로 돌렸기 때문에 실제 운영이라면 gunicorn 같은 WSGI 서버로 바꿔야 한다. 이 계산에서 진짜 병목은 web이 아니라 lb 1대(모든 요청이 지나감)와 Redis 1대(모든 쓰기가 지나감)다.
+피크 2,000 RPS 중 쓰기는 200 RPS이고, 캐시 미스(/games 10초에 1번, /seats 10경기 × 3초에 1번)를 더해도 web까지 가는 요청은 약 204 RPS다. 측정한 예매 처리량(1,874 RPS)의 약 9배 여유가 있고, web 1대가 죽어도 남은 1대로 버틸 수 있다는 계산이 나온다. 결국 이 구조의 진짜 병목은 web이 아니라 모든 요청이 지나가는 lb 1대와 모든 쓰기가 지나가는 Redis 1대다.
 
 # 8. 시나리오 S1: 웹 서버 장애
 
@@ -402,7 +379,7 @@ ab가 결과에 "Failed requests: 200"이라고 표시했는데, 이건 실패�
 - 같은 실험을 두 번 했다. 먼저 현재 설정(개선 후)으로 하고, 그 다음 일부러 설정을 약하게 만든 상태(개선 전: max_fails 없음, proxy_next_upstream off)로 해서 비교했다. 실험 후 설정은 원래대로 되돌렸다.
 - 로그는 저장소의 scenarios/s1_after.log, s1_before.log에 있다. 시각은 VM 기준 UTC다.
 
-![S1 장애 시 요청 흐름](img/s1.png){width=85%}
+![S1 장애 시 요청 흐름](img/s1.png){width=62%}
 
 ## 8.3 타임라인 (개선 후 설정)
 
@@ -483,16 +460,7 @@ ab가 결과에 "Failed requests: 200"이라고 표시했는데, 이건 실패�
 
 pre-commit 훅은 커밋 직전에 gitleaks를 돌리고, 시크릿이 있으면 0이 아닌 종료 코드를 돌려줘서 커밋을 막는 짧은 스크립트다. 커밋을 시도했을 때 "secret detected, commit blocked" 메시지와 함께 커밋이 만들어지지 않는 것을 확인했다.
 
-## 9.4 실제 서비스에 적용한 것
-
-연습 저장소와 별개로, 제출한 스트라이크 인프라에는 다음을 적용했다.
-
-- Redis 비밀번호는 코드와 저장소에 없고, 각 web VM의 /etc/strike/app.env(권한 600)에만 있다. 배포 스크립트도 비밀번호를 Read-Host로 입력받아서 파일에 남기지 않는다.
-- terraform.tfvars, tfstate, .terraform/, 키 파일, .env는 .gitignore로 제외했고, api_key/secret_key 변수는 sensitive로 지정했다.
-- VM 기본 비밀번호 변수를 아예 없애고 SSH 키 로그인만 허용했다.
-- Redis 6379 포트는 data VM의 ufw로 web1, web2에서만 허용했다. lb에서 접속하면 막히고 web1에서는 열리는 것을 확인했다.
-
-## 9.5 포스트모템
+## 9.4 포스트모템
 
 | 항목 | 내용 |
 |---|---|
@@ -501,7 +469,7 @@ pre-commit 훅은 커밋 직전에 gitleaks를 돌리고, 시크릿이 있으면
 | 영향(가정) | 공개 저장소였다면 키 탈취 → 클라우드 리소스 무단 사용, 요금 폭탄, 백업 데이터 유출 |
 | 가장 중요한 교훈 | 코드에서 지워도 git 이력에 남는다. **키 폐기·재발급이 먼저**이고, 필요하면 git filter-repo로 이력 정리 |
 | 이번에 생략한 것 | 더미 키라 폐기 절차와 이력 정리는 하지 않음 |
-| 재발 방지 | pre-commit 훅(로컬) + CI에서도 gitleaks 실행 (훅은 `--no-verify`로 우회 가능하므로) |
+| 재발 방지 | pre-commit 훅(로컬) + GitHub Actions에서 gitleaks 자동 실행 (훅은 `--no-verify`로 우회 가능하므로 저장소 쪽에서도 한 번 더 검사) |
 | 재현 못한 부분 | 탈취된 키로 비정상 외부 통신이 생기는 단계(이상 egress 탐지) |
 
 # 10. 백업과 복구 (RPO / RTO)
@@ -542,22 +510,7 @@ data VM에 /etc/cron.d/strike-backup을 만들어 15분마다 Redis SAVE를 실�
 | IaC | Trivy config, terraform validate | 오설정 0건 (규칙 범위 한계) |
 | 보고서 | IP 끝자리, 비밀번호, 계정 정보 가림 | - |
 
-## 11.2 위협 분석
-
-자산(좌석 데이터, Redis 비밀번호, 클라우드 API 키, VM 접근 권한)별로 위협과 대응을 정리했다.
-
-| 위협 | 대상 | 현재 대응 | 남은 위험 |
-|---|---|---|---|
-| 클라우드 키 유출 | API 키 | gitignore, sensitive, gitleaks, pre-commit | CI 검사 없음 |
-| SSH 무차별 대입 | VM | 비밀번호 로그인 차단, 키 인증만 | fail2ban 없음 |
-| Redis 무단 접근 | 좌석 데이터 | requirepass + ufw로 web만 허용 | Redis 통신 암호화 없음 |
-| lb 우회 직접 접근 | web 앱 | 없음 | **web 5000번이 Shared Network에 열려 있음** |
-| 통신 도청 | 요청/응답 | VPN 구간만 암호화 | **TLS 없음** |
-| 매크로 예매 | 좌석 | 없음 | 1인당 제한, 봇 차단 없음 |
-| 대량 요청(DoS) | lb | 캐시로 일부 흡수 | 요청 속도 제한 없음 |
-| 비밀번호 노출 | Redis 비밀번호 | Read-Host 입력 | 배포 중 ssh 명령줄 인자로 전달됨 (잠깐 프로세스 목록에 보일 수 있음) |
-
-## 11.3 남은 위험과 개선 계획
+## 11.2 남은 위험과 개선 계획
 
 - web VM에 ufw를 걸어 5000번을 lb IP에서만 받도록 해야 한다. 지금은 lb를 거치지 않고 web에 직접 붙을 수 있다.
 - TLS를 적용해야 한다. 지금은 VPN 안에서만 쓰니까 괜찮지만 외부 공개라면 필수다.
@@ -579,28 +532,16 @@ Solid Cloud는 학교 자원이라 비용이 들지 않아서, 같은 구성을 
 
 ## 12.2 이중화 비용과 가용성
 
-14주차 계산 방식으로 lb를 2대로 이중화했을 때를 비교해 봤다. lb 장애 시 중단 시간은 가정값이다.
+14주차 계산 방식으로 lb를 2대로 이중화하는 경우를 따져 봤다. 월 약 $19(t3.small 1대)를 더 내면, lb 장애 시 재생성에 걸리는 약 7분(에러버짓 43.2분의 약 16%)이 VIP 전환 몇 초(약 0.1%)로 줄어든다(장애 시간은 가정값). 예매 오픈 시간대 장애는 바로 민원으로 이어지기 때문에, 상용화한다면 충분히 가치가 있다고 판단했다.
 
-| 항목 | lb 1대 (현재) | lb 2대 (keepalived) |
-|---|---|---|
-| 월 비용 | $75.9 | $94.9 (+$18.98) |
-| lb 장애 시 중단 (가정) | 재생성 약 7분 | VIP 전환 약 3초 |
-| 에러버짓(43.2분) 소진율 | 7 ÷ 43.2 = 약 16.2% | 0.05 ÷ 43.2 = 약 0.1% |
-
-월 약 $19(25%)를 더 내면 lb 장애 한 번에 에러버짓의 16%를 쓰던 것이 거의 0이 된다. 예매 오픈 시간대의 장애는 바로 민원으로 이어지기 때문에, 상용화한다면 lb 이중화는 충분히 가치가 있다고 판단했다.
-
-## 12.3 Kubernetes로 옮긴다면
-
-11~13주차 내용으로 보면 web VM + systemd는 Deployment(replicas 2)로, Restart=always와 Nginx 헬스 판정은 liveness/readinessProbe로, app.env는 Secret으로, deploy.ps1은 Helm 차트로 바꿀 수 있다. 여기에 HPA를 붙이면 오픈 시간 부하에 맞춰 web을 자동으로 늘릴 수 있다. 다만 HPA는 지표를 보고 반응하는 방식이라 늘어나는 데 시간이 걸리므로, 시각이 정해진 예매 오픈에는 미리 replicas를 늘려두는 예약 확장을 같이 쓰는 게 맞다고 생각한다.
-
-## 12.4 상용화하려면
+## 12.3 상용화하려면
 
 - lb와 data의 SPOF 제거: 관리형 로드밸런서, 관리형 Redis 다중 AZ
 - 오픈 시각에 맞춘 예약 스케일아웃 + 대기열(가상 대기실)로 폭주 제어
 - HTTPS, WAF, 봇 차단(매크로 예매 방지), 1인당 예매 수 제한
 - 실제 결제 연동 시 결제 실패·취소와 좌석 반환 처리, 감사 로그
 - Prometheus/Grafana 모니터링과 번레이트 기반 알림
-- CI/CD에 terraform plan, gitleaks, Trivy를 넣어 리뷰 전에 자동 검사
+- 지금 CI(gitleaks, terraform validate)에 terraform plan과 Trivy를 추가하고, 배포까지 이어지는 CD로 확장
 
 # 13. AI 활용
 
@@ -633,7 +574,7 @@ Nginx 캐시와 Redis 원자 연산을 조합한 4대 구성으로, 테스트 �
 - TLS를 적용하지 않았다.
 - 모니터링(Prometheus/Grafana)과 알림을 최종 구성에 넣지 못해서 장애 탐지가 수동이다.
 - 부하 테스트를 lb 안에서 돌려 네트워크 구간이 빠졌고, 요청 수도 산정치보다 작다.
-- Policy as Code와 CI 파이프라인을 만들지 못했다.
+- Policy as Code를 만들지 못했다. CI도 시크릿 검사와 문법 검사까지만 자동화했고, plan·apply·배포는 수동이다.
 - 백업이 같은 VM에만 저장되고, cron 자동 실행을 끝까지 확인하지 못했다.
 - S4의 이상 외부 통신 탐지 단계와 이력 정리(filter-repo)는 하지 않았다.
 
@@ -645,11 +586,11 @@ S1에서 가장 기억에 남는 건 개선 전 실험의 두 번째 502였다. 
 
 S4에서는 키를 코드에서 지웠는데도 gitleaks가 계속 잡아내는 걸 보고, 유출 대응의 첫 단계는 코드 수정이 아니라 키 폐기라는 걸 확실히 알게 됐다.
 
-시간이 더 있었다면 lb를 keepalived로 이중화하고, Isolated Network로 옮기고, 7주차에 했던 모니터링을 붙여서 장애 탐지까지 자동으로 되게 만들고 싶다. 그리고 12.3절에서 정리한 것처럼 Kubernetes로 옮겨서 HPA로 자동 확장까지 해보고 싶다.
+시간이 더 있었다면 lb를 keepalived로 이중화하고, Isolated Network로 옮기고, 7주차에 했던 모니터링을 붙여서 장애 탐지까지 자동으로 되게 만들고 싶다. 그리고 11~13주차에서 배운 Kubernetes로 옮겨서 HPA로 자동 확장까지 해보고 싶다.
 
 # 부록 A. 저장소 구조
 
-저장소 주소: https://github.com/bdbboi/strike-infra
+저장소 주소: https://github.com/bdbboi/strike-infra (전체 소스코드 포함. 핵심 코드는 본문 5장, 6장에 실었다.)
 
 | 경로 | 내용 |
 |---|---|
@@ -662,6 +603,7 @@ S4에서는 키를 코드에서 지웠는데도 gitleaks가 계속 잡아내는 
 | tests/load_test.sh | 부하 테스트 명령 (ab) |
 | scenarios/ | S1 로그(s1_before.log, s1_after.log), S1·S4·백업 기록 |
 | evidence/ | 캡처 (IP, 키, 계정 정보는 가림) |
+| .github/workflows/ci.yml | GitHub Actions: gitleaks, terraform validate 자동 실행 |
 | ai-log.md, THIRD_PARTY.md | AI 활용 기록, 사용한 오픈소스 목록 |
 
 # 부록 B. 재현 방법
@@ -674,10 +616,6 @@ S4에서는 키를 코드에서 지웠는데도 gitleaks가 계속 잡아내는 
 6. `scripts/deploy.ps1`을 실행하고 Redis 비밀번호를 입력한다.
 7. `curl http://<lb IP>/health`, `/games`로 동작을 확인하고, lb VM에서 `bash tests/load_test.sh`로 부하 테스트를 한다.
 8. 정리할 때는 `terraform destroy`를 실행한다.
-
-# 부록 C. 소스코드
-
-전체 소스코드는 GitHub 저장소(https://github.com/bdbboi/strike-infra)에 있다. 핵심 코드는 본문 5.2절(main.tf), 5.3절(cloud-init), 6.1절(예매 로직), 6.2절(Nginx 설정)에 실었다.
 
 # 참고 자료
 
